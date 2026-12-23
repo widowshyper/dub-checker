@@ -1,0 +1,58 @@
+name: iOS app
+
+on:
+  push:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the scanning rules
+        run: |
+          set -o pipefail
+          swift test --package-path ios/DubCheckerCore 2>&1 | tee test.log
+      - name: Build the app
+        run: |
+          set -o pipefail
+          xcodebuild build -project ios/DubChecker.xcodeproj -scheme DubChecker -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build ARCHS=arm64 2>&1 | tee build.log
+      - name: Take screenshots
+        run: |
+          APP=build/Build/Products/Debug-iphonesimulator/DubChecker.app
+          ID=io.github.widowshyper.dubchecker
+          mkdir -p shots
+          shoot() {  # device, file name, app arguments...
+            local device="$1" name="$2"; shift 2
+            xcrun simctl terminate "$device" $ID 2>/dev/null || true
+            xcrun simctl launch "$device" $ID -demo "$@"
+            sleep 6
+            xcrun simctl io "$device" screenshot "shots/$name.png"
+          }
+          PHONE=$(xcrun simctl list devices available | grep -E '^ +iPhone 1[67] Pro \(' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl status_bar "$PHONE" override --time 9:41 --batteryState charged --batteryLevel 100
+          xcrun simctl install "$PHONE" "$APP"
+          shoot "$PHONE" warm-up
+          shoot "$PHONE" lists
+          shoot "$PHONE" shows -demoTab needsDub
+          shoot "$PHONE" show -demoTab needsDub -demoShow "Spy x Family"
+          shoot "$PHONE" settings -demoSettings YES
+          xcrun simctl ui "$PHONE" appearance dark
+          shoot "$PHONE" shows-dark -demoTab all
+          rm shots/warm-up.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+      - name: Point out what went wrong
+        if: failure()
+        run: |
+          cat test.log build.log 2>/dev/null | grep -E '(error|failed):?' | grep -v '^ ' | sort -u | head -20 |
+            sed -E "s#$PWD/##; s/^/::error::/"
